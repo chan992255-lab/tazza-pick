@@ -87,14 +87,14 @@ export class OnlineRoom {
     });
 
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => resolve('timeout'), 7000);
+      const timeout = setTimeout(() => reject(new Error('실시간 서버 연결이 지연되고 있어요. 잠시 후 다시 시도해 주세요.')), 12000);
       this.channel.subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           clearTimeout(timeout);
           resolve('ok');
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           clearTimeout(timeout);
-          reject(new Error('방에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'));
+          reject(new Error('실시간 서버에 연결하지 못했어요. 네트워크를 확인하고 다시 시도해 주세요.'));
         }
       });
     });

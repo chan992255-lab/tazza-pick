@@ -1036,6 +1036,7 @@ export default function App() {
                 </div>
                 {turnSeatUi === p.seat && phaseUi === 'betting' && <span className="thinking">…</span>}
                 {p.folded && <span className="fold-tag">다이</span>}
+                {p.allIn && !p.folded && !p.out && <span className="allin-tag">올인</span>}
               </div>
             ))}
           </div>

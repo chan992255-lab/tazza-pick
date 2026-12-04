@@ -314,6 +314,7 @@ input { font-family: inherit; }
 .opp-bet { font-size: 8.5px; color: #8fd8ac; }
 .thinking { position: absolute; right: 5px; top: -6px; font-size: 11px; color: var(--gold); }
 .fold-tag { position: absolute; right: 4px; bottom: 2px; font-size: 8px; color: #ff9aa8; }
+.allin-tag { position: absolute; right: 4px; top: -7px; font-size: 8px; font-weight: 900; color: #241a06; background: var(--gold); padding: 1px 4px; border-radius: 4px; }
 
 .taunt {
   position: absolute; top: calc(122px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%);

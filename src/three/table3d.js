@@ -535,7 +535,7 @@ export class Table3D {
     const sideTex = this.chipSideTex || (this.chipSideTex = chipSideTexture());
     const top = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.28 });
     const side = new THREE.MeshStandardMaterial({ color, map: sideTex, roughness: 0.5, metalness: 0.2 });
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 0.34, 32), [side, top, top]);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 0.28, 32), [side, top, top]);
     return m;
   }
 
@@ -619,7 +619,7 @@ export class Table3D {
       const colors = [0xc23b3b, 0x2f62c8, 0x232329, 0xe8c15c];
       const m = this.chipMesh(colors[this.potChips.length % 4]);
       const i = this.potChips.length;
-      m.position.set((i % 3 - 1) * 1.7, 0.2 + Math.floor(i / 3) * 0.34, (i % 2 - 0.5) * 1.3 - 0.4);
+      m.position.set((i % 3 - 1) * 0.95, 0.15 + Math.floor(i / 3) * 0.29, (i % 2 - 0.5) * 0.8 - 0.6);
       m.scale.setScalar(0.001);
       this.scene.add(m);
       this.potChips.push(m);
@@ -643,8 +643,8 @@ export class Table3D {
       }
       while (group.children.length < n) {
         const m = this.chipMesh(this.chipColor(s.bet));
-        m.position.set(0, group.children.length * 0.26 + 0.16, 0);
-        m.scale.setScalar(0.42);
+        m.position.set(0, group.children.length * 0.24 + 0.14, 0);
+        m.scale.setScalar(0.32);
         group.add(m);
       }
       while (group.children.length > n) group.remove(group.children[group.children.length - 1]);
