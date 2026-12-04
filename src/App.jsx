@@ -149,6 +149,12 @@ export default function App() {
   // ---------- 토스트 ----------
   const showToast = (text) => setToast({ text, id: Date.now() });
 
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast((cur) => (cur && cur.id === toast.id ? null : cur)), 2400);
+    return () => clearTimeout(t);
+  }, [toast]);
+
   // ---------- 엔진 이벤트 처리 ----------
   const drain = (g, seatForView) => {
     const evs = g.events.splice(0, g.events.length);
@@ -874,12 +880,6 @@ export default function App() {
   const ranks = applyRanks(profile);
   const rank = ranks.rank;
 
-  const subtitleNode = subtitle ? (
-    <div className="caption" key={subtitle.id}>
-      <span>{subtitle.text}</span>
-    </div>
-  ) : null;
-
   // 찬스 인벤토리 (로컬은 엔진 상태에서)
   const usedChance = g ? g.chanceUsed : (oState?.chanceUsed || {});
   const chanceLeft = (kind) => {
@@ -1218,8 +1218,6 @@ export default function App() {
             ))}
           </div>
 
-          {taunt && <div className="taunt" key={taunt.id}>“{taunt.text}”</div>}
-          {subtitleNode}
 
           {peekHint && roundUi === 1 && (
             <div className="peek-hint">
@@ -1707,7 +1705,7 @@ export default function App() {
         </div>
       )}
 
-      <Toast toast={toast} />
+      {screen !== 'table' && <Toast toast={toast} />}
     </div>
   );
 }

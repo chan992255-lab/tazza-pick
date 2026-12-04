@@ -526,15 +526,15 @@ export class Table3D {
     const isOpen = cardIndex === 0;
     const spread = isMe ? 4.9 : 7.4 * layout.scale;
     const x = count === 1 ? layout.x : layout.x + (cardIndex === 0 ? -spread / 2 : spread / 2);
-    const z = layout.z;
-    const scale = layout.scale * (isMe ? 1.0 : (count === 1 ? 1.15 : 1));
+    const z = layout.z - (isMe ? 1.7 : 0);
+    const scale = layout.scale * (isMe ? 0.9 : (count === 1 ? 1.15 : 1));
     return {
       x,
       y: isOpen ? 0.16 : 0.1,
       z,
       rotY: 0,
       scale,
-      tilt: isMe ? 0.46 : 0.08,
+      tilt: isMe ? 0.32 : 0.08,
       isMe,
       isOpen,
     };
@@ -730,8 +730,8 @@ export class Table3D {
     this.flashAmt *= Math.pow(0.02, dt);
     const sx = (Math.random() - 0.5) * this.shakeAmt * 1.4;
     const sy = (Math.random() - 0.5) * this.shakeAmt * 1.1;
-    this.camera.position.set(0 + sx, 27 + sy, 27);
-    this.camera.lookAt(0, 0, -1.5);
+    this.camera.position.set(0 + sx, 29 + sy, 26.5);
+    this.camera.lookAt(0, 0, -2);
     this.renderer.toneMappingExposure = 1.15 + this.flashAmt * 0.35;
 
     this.renderer.render(this.scene, this.camera);
