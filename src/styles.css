@@ -610,3 +610,6 @@ input { font-family: inherit; }
   .loan-btn { padding: 6px 5px; }
   .action-grid { min-height: 70px; }
 }
+
+/* 로비 상단 로그인 버튼이 세로로 깨지지 않게 */
+.lobby-top .icon-btn { white-space: nowrap; font-size: 12px; font-weight: 800; letter-spacing: -0.3px; }
