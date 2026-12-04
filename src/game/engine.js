@@ -377,9 +377,14 @@ export function showdown(g) {
   return g.result;
 }
 
+function humanBusted(g) {
+  return g.mode === 'ai' && g.players.some((p) => p.kind === 'human' && p.out);
+}
+
 /** 라운드 종료 후 매치를 끝낼지 판단한다. */
 function endCheck(g) {
-  const needStop = aliveCount(g) <= 1 || (g.roundsLimit > 0 && g.round >= g.roundsLimit);
+  // 혼자 하기에서 내가 파산하면 곧바로 최종 정산으로 넘어간다 (AI끼리 도는 판 방지)
+  const needStop = humanBusted(g) || aliveCount(g) <= 1 || (g.roundsLimit > 0 && g.round >= g.roundsLimit);
   if (needStop) finalizeMatch(g);
 }
 
@@ -419,7 +424,7 @@ export function finalizeMatch(g) {
 
 export function nextRound(g) {
   if (g.phase === 'matchover') return;
-  if (aliveCount(g) <= 1 || (g.roundsLimit > 0 && g.round >= g.roundsLimit)) {
+  if (humanBusted(g) || aliveCount(g) <= 1 || (g.roundsLimit > 0 && g.round >= g.roundsLimit)) {
     finalizeMatch(g);
     return;
   }
