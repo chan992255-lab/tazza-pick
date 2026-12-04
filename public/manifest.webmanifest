@@ -1,0 +1,18 @@
+{
+  "name": "타짜픽 — 3D 섯다 베팅",
+  "short_name": "타짜픽",
+  "description": "1장 오픈 섯다, 패 쪼기, 포커 칩 베팅으로 즐기는 3D 타짜 게임",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#07090a",
+  "theme_color": "#07090a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
