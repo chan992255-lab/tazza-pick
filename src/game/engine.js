@@ -1,4 +1,4 @@
-import { makeDeck, evaluate, beats } from './seotda.js';
+import { makeDeck, evaluate, beats } from './runman.js';
 
 export const TABLES = {
   alley: { id: 'alley', name: '동네 판', sub: '골목대장들의 첫 무대', buyIn: 500, ante: 25, unlock: 0, accent: '#3fae71' },
@@ -21,8 +21,8 @@ export function rankOf(peakChips) {
 }
 
 export const CHANCES = {
-  peek: { key: 'peek', name: '엿보기', icon: '👁️', price: 300, desc: '상대의 숨은 패 1장을 이번 판 동안 본다' },
-  swap: { key: 'swap', name: '밑장 빼기', icon: '🃏', price: 400, desc: '내 숨은 패 1장을 새 패로 바꾼다' },
+  peek: { key: 'peek', name: '엿보기', icon: '👁️', price: 300, desc: '상대의 히든 카드 1장을 이번 판 동안 본다' },
+  swap: { key: 'swap', name: '밑장 빼기', icon: '🃏', price: 400, desc: '내 히든 카드 1장을 새 카드로 바꾼다' },
   boost: { key: 'boost', name: '판돈 2배', icon: '🔥', price: 350, desc: '이번 판 판돈을 2배로 불린다' },
 };
 
@@ -38,23 +38,37 @@ export const SKINS = {
   ],
 };
 
+/** 긴급 대출 (협회 사채) — 테이블별 원금, 이자 30% */
+export const LOANS = {
+  alley: { amount: 300, rate: 0.3 },
+  vip: { amount: 1000, rate: 0.3 },
+  final: { amount: 2500, rate: 0.3 },
+};
+export const MAX_LOANS = 2;
+
+export function loanPlan(tableId) {
+  const b = LOANS[tableId] || LOANS.alley;
+  return { amount: b.amount, rate: b.rate, repay: Math.round(b.amount * (1 + b.rate)) };
+}
+
 export function fmt(n) {
   return Math.round(n).toLocaleString('ko-KR');
 }
 
 let _mid = 0;
 
-export function newMatch({ mode = 'ai', tableId = 'alley', players, variant = 'seotda' }) {
+export function newMatch({ mode = 'ai', tableId = 'alley', players, roundsLimit = 5 }) {
   _mid += 1;
   const t = TABLES[tableId] || TABLES.alley;
   const g = {
     id: `m${Date.now()}_${_mid}`,
     mode,
-    variant,
+    variant: 'runman',
     tableId,
     table: t,
     ante: t.ante,
     baseAnte: t.ante,
+    roundsLimit: roundsLimit == null ? 5 : roundsLimit,
     round: 0,
     dealer: players.length - 1,
     turn: 0,
@@ -77,19 +91,23 @@ export function newMatch({ mode = 'ai', tableId = 'alley', players, variant = 's
       acted: false,
       out: false,
       connected: true,
+      debt: 0,
+      loans: 0,
     })),
     deck: [],
     log: [],
     events: [],
     result: null,
     matchWinner: null,
+    finalRanking: null,
     chanceUsed: {},
     peekedBy: {},
-    roundStats: [],
   };
-  g.players.forEach((p) => {
-    g.chanceUsed[p.seat] = { peek: 0, swap: 0, boost: 0 };
-    g.peekedBy[p.seat] = {};
+  // 시트 번호를 항상 0..n-1 로 보정
+  g.players.forEach((p, i) => {
+    p.seat = i;
+    g.chanceUsed[i] = { peek: 0, swap: 0, boost: 0 };
+    g.peekedBy[i] = {};
   });
   startRound(g);
   return g;
@@ -112,10 +130,18 @@ function nextAlive(g, from) {
   return from;
 }
 
+function aliveCount(g) {
+  return g.players.filter((p) => !p.out).length;
+}
+
+function roundsLeft(g) {
+  return g.roundsLimit > 0 ? g.roundsLimit - g.round : Infinity;
+}
+
 export function startRound(g) {
   g.round += 1;
   if (g.round > 1) g.dealer = nextAlive(g, g.dealer);
-  // 5판마다 앤티가 2배로 오른다 (장기전 방지)
+  // 무제한 모드에서 5판마다 앤티가 2배로 오른다 (5라운드 승부에서는 그대로)
   g.ante = Math.min((g.baseAnte || g.ante) * Math.pow(2, Math.floor((g.round - 1) / 5)), (g.baseAnte || g.ante) * 8);
   g.deck = makeDeck();
   g.pot = 0;
@@ -123,7 +149,6 @@ export function startRound(g) {
   g.raises = 0;
   g.phase = 'betting';
   g.result = null;
-  g.roundStats = [];
   g.players.forEach((p) => {
     p.bet = 0;
     p.cards = [];
@@ -132,10 +157,12 @@ export function startRound(g) {
     p.acted = false;
     p.hand = null;
     p.revealed = false;
+    g.chanceUsed[p.seat] = { peek: 0, swap: 0, boost: 0 };
+    g.peekedBy[p.seat] = {};
   });
   const live = activePlayers(g);
-  const draw = g.variant === 'indian' ? 1 : 2;
-  for (let k = 0; k < draw; k++) {
+  // 한 장씩 돌려 각자 '공개 카드'와 '히든 카드'를 받는다.
+  for (let k = 0; k < 2; k++) {
     for (const p of live) p.cards.push(g.deck.pop());
   }
   // 앤티
@@ -148,11 +175,11 @@ export function startRound(g) {
   }
   g.currentBet = Math.max(...live.map((p) => p.bet));
   live.forEach((p) => {
-    p.hand = g.variant === 'indian' ? { key: 'number', name: `${p.cards[0].n} 숫자`, score: p.cards[0].n, desc: '숫자가 높으면 승리' } : evaluate(p.cards);
+    p.hand = evaluate(p.cards);
   });
   g.turn = nextAlive(g, g.dealer);
   emit(g, { type: 'roundStart', round: g.round });
-  emit(g, { type: 'subtitle', text: '판이 시작됐다. 패를 쪼아봐!' });
+  emit(g, { type: 'subtitle', text: '20장 중 2장! 한 장은 공개, 한 장은 나만 본다' });
 
   // 아무도 베팅할 수 없으면(전원 올인) 바로 쇼다운
   const canAct = g.players.some((p) => !p.out && !p.folded && !p.allIn);
@@ -230,7 +257,7 @@ export function applyAction(g, type, fromSeat = null) {
     g.raises += 1;
     resetActed(g, p.seat);
     p.acted = true;
-    emit(g, { type: 'sfx', name: type === 'half' ? 'raise' : 'raise' });
+    emit(g, { type: 'sfx', name: 'raise' });
     emit(g, { type: 'log', text: `${p.name} — ${type === 'half' ? '하프' : '더블'} ${fmt(spent)}` });
     emit(g, { type: 'taunt', seat: p.seat, text: pick(TAUNT.raise) });
     if (type === 'double') emit(g, { type: 'subtitle', text: pick(['묻고 더블로 가!', '동작 그만, 밑장 빼기냐!']) });
@@ -257,10 +284,6 @@ export function applyAction(g, type, fromSeat = null) {
   }
   g.pot += spent;
   if (p.chips < 0) p.chips = 0;
-
-  if (g.pot > 0) {
-    // 칩 스택 높이 갱신용
-  }
 
   const next = findNext(g);
   if (next === -1) {
@@ -291,9 +314,6 @@ function findNext(g) {
 /** 쇼다운 결과 확정. result 를 g.result 에 넣고 칩을 분배한다. */
 export function showdown(g) {
   const live = g.players.filter((p) => !p.out && !p.folded);
-  if (g.variant === 'indian') {
-    return showdownIndian(g, live);
-  }
   live.forEach((p) => {
     p.hand = evaluate(p.cards);
     p.revealed = true;
@@ -325,16 +345,22 @@ export function showdown(g) {
       name: p.name,
       cards: p.cards.map((c) => ({ n: c.n, s: c.s })),
       hand: p.hand.name,
+      short: p.hand.short,
+      sum: p.hand.sum,
+      ddang: p.hand.ddang,
       desc: p.hand.desc,
       won: winners.includes(p) ? share : 0,
     })),
     folded: g.players.filter((p) => !p.out && p.folded).map((p) => p.seat),
+    round: g.round,
+    roundsLimit: g.roundsLimit,
   };
   const names = winners.map((w) => w.name).join(', ');
   emit(g, { type: 'sfx', name: 'win' });
-  emit(g, { type: 'subtitle', text: winners.length > 1 ? '판돈을 나눠 갖는다!' : `${names} 승리!` });
-  if (winners.length === 1 && (winners[0].hand.gwang || winners[0].hand.ddang)) {
-    emit(g, { type: 'subtitle', text: '사쿠라네?!' });
+  if (winners.length > 1) emit(g, { type: 'subtitle', text: '동점! 판돈을 나눠 갖는다' });
+  else emit(g, { type: 'subtitle', text: `${names} 승리!` });
+  if (winners.length === 1 && winners[0].hand.ddang) {
+    emit(g, { type: 'subtitle', text: '더블! 사쿠라네?!' });
   }
   emit(g, { type: 'log', text: `판돈 ${fmt(pot)} → ${names}` });
 
@@ -347,75 +373,93 @@ export function showdown(g) {
     }
   });
 
-  const alive = g.players.filter((p) => !p.out);
-  if (alive.length <= 1) {
-    g.phase = 'matchover';
-    g.matchWinner = alive.length === 1 ? alive[0].seat : null;
-  }
+  endCheck(g);
   return g.result;
 }
 
-/** 인디언 포커 — 숫자가 가장 높은 사람이 승리, 동점이면 판돈 분배 */
-function showdownIndian(g, live) {
-  live.forEach((p) => {
-    p.hand = { key: 'number', name: `${p.cards[0].n} 숫자`, score: p.cards[0].n, desc: '숫자가 높으면 승리' };
-    p.revealed = true;
+/** 라운드 종료 후 매치를 끝낼지 판단한다. */
+function endCheck(g) {
+  const needStop = aliveCount(g) <= 1 || (g.roundsLimit > 0 && g.round >= g.roundsLimit);
+  if (needStop) finalizeMatch(g);
+}
+
+export function finalizeMatch(g) {
+  if (g.phase === 'matchover') return g.finalRanking;
+  g.phase = 'matchover';
+  const rows = g.players.map((p) => ({
+    seat: p.seat,
+    name: p.name,
+    chips: p.chips,
+    debt: p.debt || 0,
+    net: p.chips - (p.debt || 0),
+    startChips: p.startChips,
+    delta: p.chips - (p.debt || 0) - p.startChips,
+    out: p.out,
+    loans: p.loans || 0,
+  }));
+  rows.sort((a, b) => b.net - a.net || b.chips - a.chips);
+  rows.forEach((r, i) => {
+    r.rank = i + 1;
+    r.debtBust = r.net < 0;
   });
-  let winners = [];
-  if (live.length === 1) winners = [live[0]];
-  else {
-    const best = Math.max(...live.map((p) => p.cards[0].n));
-    winners = live.filter((p) => p.cards[0].n === best);
+  g.finalRanking = rows;
+  g.matchWinner = rows.length ? rows[0].seat : null;
+  const champ = rows[0];
+  if (champ) {
+    emit(g, { type: 'subtitle', text: `${champ.name} 최종 우승!` });
+    emit(g, { type: 'log', text: `최종 순칩 1위 ${champ.name} (${fmt(champ.net)})` });
   }
-  const pot = g.pot;
-  const share = winners.length ? Math.floor(pot / winners.length) : 0;
-  const remainder = pot - share * winners.length;
-  winners.forEach((w, i) => {
-    w.chips += share + (i < remainder ? 1 : 0);
-  });
-  g.pot = 0;
-  g.phase = 'showdown';
-  g.result = {
-    pot,
-    winners: winners.map((w) => w.seat),
-    entries: live.map((p) => ({
-      seat: p.seat,
-      name: p.name,
-      cards: p.cards.map((c) => ({ n: c.n, s: c.s })),
-      hand: `${p.cards[0].n} 숫자`,
-      desc: '숫자 대결',
-      won: winners.includes(p) ? share : 0,
-    })),
-    folded: g.players.filter((p) => !p.out && p.folded).map((p) => p.seat),
-    indian: true,
-  };
-  const names = winners.map((w) => w.name).join(', ');
-  emit(g, { type: 'sfx', name: 'win' });
-  emit(g, { type: 'subtitle', text: winners.length > 1 ? '동점! 판돈을 나눠 갖는다' : `${names} 승리!` });
-  emit(g, { type: 'log', text: `판돈 ${fmt(pot)} → ${names}` });
-  g.players.forEach((p) => {
-    if (!p.out && p.chips <= 0) {
-      p.out = true;
-      emit(g, { type: 'subtitle', text: `${p.name} 파산!` });
-    }
-  });
-  const alive = g.players.filter((p) => !p.out);
-  if (alive.length <= 1) {
-    g.phase = 'matchover';
-    g.matchWinner = alive.length === 1 ? alive[0].seat : null;
+  const busted = rows.find((r) => r.debtBust);
+  if (busted) {
+    emit(g, { type: 'subtitle', text: `${busted.name} 빚더미 탈락…` });
+    emit(g, { type: 'log', text: `${busted.name} 빚더미 탈락 (${fmt(busted.net)})` });
   }
-  return g.result;
+  return g.finalRanking;
 }
 
 export function nextRound(g) {
   if (g.phase === 'matchover') return;
-  const alive = g.players.filter((p) => !p.out);
-  if (alive.length <= 1) {
-    g.phase = 'matchover';
-    g.matchWinner = alive.length ? alive[0].seat : null;
+  if (aliveCount(g) <= 1 || (g.roundsLimit > 0 && g.round >= g.roundsLimit)) {
+    finalizeMatch(g);
     return;
   }
   startRound(g);
+}
+
+/** 긴급 대출 — 칩을 빌리고 원금+이자를 빚으로 기록한다. */
+export function takeLoan(g, seat) {
+  const p = g.players[seat];
+  if (!p) return { ok: false, reason: '없는 자리예요' };
+  if (p.out) return { ok: false, reason: '이미 파산했어요' };
+  if (g.phase !== 'betting') return { ok: false, reason: '베팅 중에만 대출할 수 있어요' };
+  if ((p.loans || 0) >= MAX_LOANS) return { ok: false, reason: `대출은 게임당 ${MAX_LOANS}회까지예요` };
+  const plan = loanPlan(g.tableId);
+  p.chips += plan.amount;
+  p.debt = (p.debt || 0) + plan.repay;
+  p.loans = (p.loans || 0) + 1;
+  if (p.allIn && p.chips > 0) {
+    p.allIn = false;
+    p.acted = false;
+  }
+  emit(g, { type: 'sfx', name: 'chip' });
+  emit(g, { type: 'log', text: `${p.name} — 긴급 대출 ${fmt(plan.amount)} (상환 ${fmt(plan.repay)})` });
+  emit(g, { type: 'subtitle', text: `협회 긴급 대출 발동! 이자는 30%다…` });
+  return { ok: true, ...plan };
+}
+
+/** 중도 상환 — 빚 전액을 칩으로 갚는다. */
+export function repayLoan(g, seat) {
+  const p = g.players[seat];
+  if (!p) return { ok: false, reason: '없는 자리예요' };
+  if (!p.debt) return { ok: false, reason: '갚을 빚이 없어요' };
+  if (p.chips < p.debt) return { ok: false, reason: '칩이 부족해요' };
+  const paid = p.debt;
+  p.chips -= paid;
+  p.debt = 0;
+  emit(g, { type: 'sfx', name: 'chip' });
+  emit(g, { type: 'log', text: `${p.name} — 빚 상환 ${fmt(paid)}` });
+  emit(g, { type: 'subtitle', text: '빚을 갚았다! 이제 깨끗한 타짜' });
+  return { ok: true, paid };
 }
 
 /** 찬스 사용 */
@@ -466,6 +510,10 @@ export function pick(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
+export function roundsLeftOf(g) {
+  return roundsLeft(g);
+}
+
 /** 네트워크/뷰 전달용 스냅샷. viewerSeat 기준으로 숨은 패를 가린다. */
 export function publicView(g, viewerSeat) {
   const showAll = g.phase === 'showdown' || g.phase === 'matchover';
@@ -475,6 +523,7 @@ export function publicView(g, viewerSeat) {
     tableId: g.tableId,
     ante: g.ante,
     round: g.round,
+    roundsLimit: g.roundsLimit,
     dealer: g.dealer,
     turn: g.turn,
     phase: g.phase,
@@ -483,6 +532,7 @@ export function publicView(g, viewerSeat) {
     raises: g.raises,
     result: g.result,
     matchWinner: g.matchWinner,
+    finalRanking: g.finalRanking,
     players: g.players.map((p) => {
       const mine = p.seat === viewerSeat;
       return {
@@ -496,6 +546,8 @@ export function publicView(g, viewerSeat) {
         allIn: p.allIn,
         out: p.out,
         connected: p.connected,
+        debt: p.debt || 0,
+        loans: p.loans || 0,
         handName: showAll && !p.folded ? p.hand?.name : null,
         cards: p.cards.map((c, i) => {
           const open = i === 0;

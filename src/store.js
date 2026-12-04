@@ -23,8 +23,12 @@ export const DEFAULT_PROFILE = {
   skins: { table: 'green', cards: 'classic' },
   owned: { table: ['green'], cards: ['classic'] },
   unlockedTables: ['alley'],
+  debt: 0,
+  loans: 0,
   updatedAt: 0,
 };
+
+export const LOBBY_LOAN = { amount: 500, repay: 650, max: 3 };
 
 export function normalizeProfile(p) {
   const base = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
@@ -39,7 +43,32 @@ export function normalizeProfile(p) {
   out.unlockedTables = Array.from(new Set([...(p.unlockedTables || []), 'alley']));
   out.chips = Math.max(0, Math.floor(out.chips || 0));
   out.peak = Math.max(out.chips, Math.floor(out.peak || 0));
+  out.debt = Math.max(0, Math.floor(Number(out.debt) || 0));
+  out.loans = Math.max(0, Math.floor(Number(out.loans) || 0));
   return out;
+}
+
+/** 로비 긴급 대출 — 칩 500을 빌리고 650을 갚는다. */
+export function loanProfile(profile) {
+  if ((profile.loans || 0) >= LOBBY_LOAN.max) {
+    return { ok: false, reason: `로비 대출은 ${LOBBY_LOAN.max}회까지예요` };
+  }
+  const next = normalizeProfile({
+    ...profile,
+    chips: profile.chips + LOBBY_LOAN.amount,
+    peak: Math.max(profile.peak, profile.chips + LOBBY_LOAN.amount),
+    debt: (profile.debt || 0) + LOBBY_LOAN.repay,
+    loans: (profile.loans || 0) + 1,
+  });
+  return { ok: true, profile: next, msg: `긴급 대출 +${LOBBY_LOAN.amount}칩 · 상환 ${LOBBY_LOAN.repay}칩` };
+}
+
+/** 로비 빚 상환 */
+export function repayProfileLoan(profile) {
+  if (!profile.debt) return { ok: false, reason: '갚을 빚이 없어요' };
+  if (profile.chips < profile.debt) return { ok: false, reason: '칩이 부족해요' };
+  const next = normalizeProfile({ ...profile, chips: profile.chips - profile.debt, debt: 0 });
+  return { ok: true, profile: next, msg: '빚을 모두 갚았어요' };
 }
 
 export function loadProfile() {

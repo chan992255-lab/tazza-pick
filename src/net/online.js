@@ -80,6 +80,11 @@ export class OnlineRoom {
       this.h.onPeek?.(payload);
     });
 
+    this.channel.on('broadcast', { event: 'loan' }, ({ payload }) => {
+      if (!this.isHost) return;
+      this.h.onLoan?.(payload);
+    });
+
     this.channel.on('broadcast', { event: 'bye' }, ({ payload }) => {
       if (!this.isHost) return;
       this.removePlayer(payload.id);
@@ -136,6 +141,10 @@ export class OnlineRoom {
 
   sendAction(seat, type) {
     this.send('action', { seat, type, id: this.me.id });
+  }
+
+  sendLoan(seat, repay = false) {
+    this.send('loan', { seat, repay, id: this.me.id });
   }
 
   setMySeat(seat) {

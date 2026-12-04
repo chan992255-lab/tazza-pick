@@ -2,19 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Table3D } from './three/table3d.js';
 import {
   TABLES, RANKS, CHANCES, SKINS, fmt, newMatch, legalActions, applyAction, showdown,
-  nextRound, useChance, publicView, current, toCall, rankOf,
+  nextRound, useChance, publicView, current, toCall, rankOf, takeLoan, repayLoan, loanPlan, MAX_LOANS,
 } from './game/engine.js';
-import { PERSONAS, aiDecide, aiDecideIndian, aiChance } from './game/ai.js';
-import { evaluate } from './game/seotda.js';
+import { PERSONAS, aiDecide, aiChance, aiLoan } from './game/ai.js';
+import { evaluate } from './game/runman.js';
 import { audio } from './audio.js';
 import {
   supabase, loadProfile, saveProfile, normalizeProfile, applyRanks, buyItem, addChips,
-  pushCloud, pullCloud, authErrorMessage,
+  pushCloud, pullCloud, authErrorMessage, loanProfile, repayProfileLoan, LOBBY_LOAN,
 } from './store.js';
 import { OnlineRoom, makeRoomCode, makeClientId } from './net/online.js';
 
-const CARD_LABEL = ['', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
-const MONTH_NAME = ['', '송학', '매화', '벚꽃', '흑싸리', '난초', '모란', '홍싸리', '공산', '국화', '단풍'];
+const ROUND_OPTIONS = [
+  { value: 3, label: '3라운드', sub: '짧고 굵게' },
+  { value: 5, label: '5라운드', sub: '기본 승부' },
+  { value: 0, label: '무제한', sub: '생존자 1명까지' },
+];
 
 function MiniCard({ n, s, back, small }) {
   if (back || n == null) {
@@ -23,8 +26,34 @@ function MiniCard({ n, s, back, small }) {
   return (
     <div className={`mini-card n${n} ${small ? 'sm' : ''}`}>
       <b>{n}</b>
-      <i>{MONTH_NAME[n]}</i>
-      <em>{s === 1 ? '·' : ''}</em>
+      {s === 1 && <em>·</em>}
+    </div>
+  );
+}
+
+function RoundPicker({ value, onChange }) {
+  return (
+    <div className="round-picker">
+      {ROUND_OPTIONS.map((r) => (
+        <button key={r.value} className={value === r.value ? 'sel' : ''} onClick={() => onChange(r.value)}>
+          <b>{r.label}</b>
+          <i>{r.sub}</i>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ScoreBadge({ hand }) {
+  if (!hand) return null;
+  return (
+    <div className={`score-badge ${hand.ddang ? 'ddang' : ''}`}>
+      <span className="sb-icon">{hand.ddang ? '🔥' : '🃏'}</span>
+      <span className="sb-text">
+        공개 <b>{hand.open}</b> + 히든 <b>{hand.hidden}</b>
+        <i>=</i>
+        {hand.ddang ? <strong>{hand.open} 더블(땡)!</strong> : <strong>합 {hand.sum}</strong>}
+      </span>
     </div>
   );
 }
@@ -61,6 +90,7 @@ export default function App() {
   const [roomInfo, setRoomInfo] = useState(null);
   const [joinCode, setJoinCode] = useState('');
   const [localCount, setLocalCount] = useState(3);
+  const [rounds, setRounds] = useState(5);
   const [myRevealed, setMyRevealed] = useState(false);
   const [tableId, setTableId] = useState('alley');
   const [busy, setBusy] = useState('');
@@ -165,12 +195,11 @@ export default function App() {
         cards: p.cards.map((c, i) => {
           const revealAll = g.phase === 'showdown' || g.phase === 'matchover';
           const peeked = !!g.peekedBy[viewerSeat]?.[p.seat];
-          const indian = g.variant === 'indian';
           const mine = p.seat === viewerSeat;
-          const visible = indian ? (!mine || revealAll) : (i === 0 || revealAll || peeked);
+          const visible = i === 0 || revealAll || peeked || mine;
           return {
             id: `${g.round}-${p.seat}-${i}-${c.id}`,
-            n: indian && mine && !revealAll ? null : (visible || mine ? c.n : null),
+            n: visible ? c.n : null,
             s: c.s,
             known: visible,
             open: i === 0,
@@ -201,7 +230,7 @@ export default function App() {
       },
     });
     t.attachPointer(mySeatRef.current);
-    t.setPeekEnabled(matchRef.current?.variant !== 'indian');
+    t.setPeekEnabled(false);
     table3dRef.current = t;
     const ro = new ResizeObserver(() => t.resize());
     ro.observe(canvasRef.current.parentElement);
@@ -226,7 +255,7 @@ export default function App() {
   }, [peekHint]);
 
   // ---------- 매치 시작 ----------
-  const startAIMatch = (variant = 'seotda', tableOverride = null) => {
+  const startAIMatch = (tableOverride = null, roundsOverride = null) => {
     const tid = tableOverride || tableId;
     const t = TABLES[tid];
     const ranks = applyRanks(profile);
@@ -235,7 +264,7 @@ export default function App() {
       return;
     }
     if (profile.chips < t.buyIn) {
-      showToast('칩이 부족해요 · 상점에서 구제 지원을 받아보세요');
+      showToast('칩이 부족해요 · 상점에서 구제 지원이나 긴급 대출을 받아보세요');
       return;
     }
     audio.init();
@@ -246,7 +275,7 @@ export default function App() {
       { id: 'ai2', name: PERSONAS.tiger.name, kind: 'ai', persona: 'tiger', chips: t.buyIn },
       { id: 'ai3', name: PERSONAS.giraffe.name, kind: 'ai', persona: 'giraffe', chips: t.buyIn },
     ];
-    matchRef.current = newMatch({ mode: 'ai', tableId: tid, players, variant });
+    matchRef.current = newMatch({ mode: 'ai', tableId: tid, players, roundsLimit: roundsOverride ?? rounds });
     mySeatRef.current = 0;
     bankedRef.current = false;
     onlineViewRef.current = null;
@@ -255,7 +284,7 @@ export default function App() {
     setOverlay(null);
     setResultData(null);
     setMatchData(null);
-    setPeekHint(variant !== 'indian');
+    setPeekHint(true);
     setTick((x) => x + 1);
   };
 
@@ -265,7 +294,7 @@ export default function App() {
     audio.play('click');
     const names = ['플레이어 1', '플레이어 2', '플레이어 3', '플레이어 4'];
     const players = names.slice(0, localCount).map((n, i) => ({ id: `local${i}`, name: n, kind: 'local', chips: t.buyIn }));
-    matchRef.current = newMatch({ mode: 'local', tableId, players });
+    matchRef.current = newMatch({ mode: 'local', tableId, players, roundsLimit: rounds });
     mySeatRef.current = 0;
     bankedRef.current = true;
     onlineViewRef.current = null;
@@ -353,6 +382,7 @@ export default function App() {
           }
         },
         onChance: (payload) => handleGuestChance(payload),
+        onLoan: (payload) => handleGuestLoan(payload),
       },
     });
     try {
@@ -409,6 +439,16 @@ export default function App() {
     afterAction();
   };
 
+  const handleGuestLoan = (payload) => {
+    const g = matchRef.current;
+    if (!g || !roomRef.current) return;
+    const res = payload.repay ? repayLoan(g, payload.seat) : takeLoan(g, payload.seat);
+    if (!res.ok) return;
+    drain(g, mySeatRef.current);
+    pushOnlineState();
+    setTick((x) => x + 1);
+  };
+
   const hostStartOnline = () => {
     const roster = roomRef.current?.roster || [];
     if (roster.length < 2) {
@@ -416,7 +456,7 @@ export default function App() {
       return;
     }
     const players = roster.slice(0, 6).map((r) => ({ id: r.id, name: r.name, kind: 'human', chips: 1000 }));
-    const g = newMatch({ mode: 'online', tableId: 'alley', players });
+    const g = newMatch({ mode: 'online', tableId: 'alley', players, roundsLimit: rounds });
     matchRef.current = g;
     mySeatRef.current = 0;
     bankedRef.current = true;
@@ -444,6 +484,7 @@ export default function App() {
 
   const buildMaskedView = (g) => {
     const ordered = [...g.players];
+    const all = g.phase === 'showdown' || g.phase === 'matchover';
     return {
       pot: g.pot,
       tableSkin: profile.skins.table,
@@ -453,9 +494,11 @@ export default function App() {
       dealer: g.dealer,
       ante: g.ante,
       round: g.round,
-      variant: g.variant,
+      roundsLimit: g.roundsLimit,
+      tableId: g.tableId,
       result: g.result,
       matchWinner: g.matchWinner,
+      finalRanking: g.finalRanking,
       chanceUsed: g.chanceUsed,
       turnActions: g.phase === 'betting' ? legalActions(g) : [],
       seats: ordered.map((p) => ({
@@ -463,18 +506,20 @@ export default function App() {
         id: p.id,
         name: p.name,
         isMe: false,
+        persona: p.persona,
         chips: p.chips,
         bet: p.bet,
         folded: p.folded,
         allIn: p.allIn,
         out: p.out,
+        debt: p.debt || 0,
         cards: p.cards.map((c, i) => ({
           id: `${g.round}-${p.seat}-${i}-${c.id}`,
-          n: i === 0 || g.phase === 'showdown' ? c.n : null,
+          n: i === 0 || all ? c.n : null,
           s: c.s,
           open: i === 0,
-          known: i === 0 || g.phase === 'showdown',
-          revealed: g.phase === 'showdown',
+          known: i === 0 || all,
+          revealed: all,
         })),
       })),
     };
@@ -561,6 +606,26 @@ export default function App() {
     afterAction();
   };
 
+  const onLoan = (repay = false) => {
+    const g = matchRef.current;
+    if (!g) return;
+    const seat = mySeatRef.current;
+    if (g.mode === 'online' && roomRef.current && !hostRef.current) {
+      roomRef.current.sendLoan(seat, repay);
+      return;
+    }
+    const res = repay ? repayLoan(g, seat) : takeLoan(g, seat);
+    if (!res.ok) {
+      showToast(res.reason || '지금은 대출할 수 없어요');
+      audio.play('error');
+      return;
+    }
+    audio.play('chip');
+    drain(g, mySeatRef.current);
+    if (g.mode === 'online') pushOnlineState();
+    setTick((x) => x + 1);
+  };
+
   // ---------- AI 턴 ----------
   useEffect(() => {
     if (screen !== 'table' || overlay) return;
@@ -571,8 +636,20 @@ export default function App() {
     const timer = setTimeout(() => {
       if (!matchRef.current || matchRef.current.phase !== 'betting') return;
       const gg = matchRef.current;
+      const loanReq = aiLoan(gg);
+      if (loanReq) {
+        const lr = takeLoan(gg, gg.turn);
+        if (lr.ok) {
+          setTaunt({ seat: gg.turn, text: loanReq.taunt, id: Math.random() });
+          clearTimeout(tauntTimer.current);
+          tauntTimer.current = setTimeout(() => setTaunt(null), 2600);
+          drain(gg, mySeatRef.current);
+          setTick((x) => x + 1);
+          return;
+        }
+      }
       const ch = aiChance(gg);
-      if (ch && gg.variant !== 'indian') {
+      if (ch) {
         const r = useChance(gg, gg.turn, ch.kind, null);
         if (r.ok) {
           if (ch.taunt) {
@@ -585,7 +662,7 @@ export default function App() {
           return;
         }
       }
-      const decision = gg.variant === 'indian' ? aiDecideIndian(gg) : aiDecide(gg);
+      const decision = aiDecide(gg);
       if (!decision) return;
       const res = applyAction(gg, decision.type);
       if (res) {
@@ -653,30 +730,58 @@ export default function App() {
   const finishMatch = () => {
     const g = matchRef.current;
     if (!g) return;
+    const seat = mySeatRef.current;
     if (bankedRef.current) {
-      setMatchData({ winner: g.matchWinner, delta: 0, ranked: false });
+      setMatchData({
+        winnerSeat: g.matchWinner,
+        meSeat: seat,
+        standings: g.finalRanking || [],
+        delta: 0,
+        ranked: false,
+      });
       setOverlay('match');
       return;
     }
     bankedRef.current = true;
-    const seat = mySeatRef.current;
     const me = g.players[seat];
-    const delta = (me?.chips || 0) - (me?.startChips || 0);
+    const net = (me?.chips || 0) - (me?.debt || 0);
+    const delta = net - (me?.startChips || 0);
     const won = g.matchWinner === seat;
     const before = rankOf(profile.peak);
-    let next = normalizeProfile({
+    let chipsAfter = Math.max(0, profile.chips + delta);
+    let debtAfter = profile.debt || 0;
+    let repaid = 0;
+    if (debtAfter > 0 && chipsAfter >= debtAfter) {
+      chipsAfter -= debtAfter;
+      repaid = debtAfter;
+      debtAfter = 0;
+    }
+    const next = normalizeProfile({
       ...profile,
-      chips: Math.max(0, profile.chips + delta),
-      peak: Math.max(profile.peak, profile.chips + delta),
+      chips: chipsAfter,
+      peak: Math.max(profile.peak, profile.chips + delta, chipsAfter),
       wins: profile.wins + (won ? 1 : 0),
       losses: profile.losses + (won ? 0 : 1),
       streak: won ? profile.streak + 1 : 0,
       bestStreak: Math.max(profile.bestStreak, won ? profile.streak + 1 : 0),
       roundsPlayed: profile.roundsPlayed + g.round,
+      debt: debtAfter,
     });
     const after = rankOf(next.peak);
     commitProfile(next);
-    setMatchData({ winner: g.matchWinner, delta, ranked: true, meSeat: seat, rankUp: after.min > before.min ? after : null });
+    setMatchData({
+      winnerSeat: g.matchWinner,
+      meSeat: seat,
+      standings: g.finalRanking || [],
+      delta,
+      net,
+      chips: me?.chips || 0,
+      debt: me?.debt || 0,
+      repaid,
+      ranked: true,
+      rankUp: after.min > before.min ? after : null,
+      debtBust: net < 0,
+    });
     setOverlay('match');
     audio.play(won ? 'win' : 'lose');
   };
@@ -686,7 +791,8 @@ export default function App() {
     if (g && !bankedRef.current && g.mode === 'ai') {
       bankedRef.current = true;
       const me = g.players[mySeatRef.current];
-      const delta = (me?.chips || 0) - (me?.startChips || 0);
+      const net = (me?.chips || 0) - (me?.debt || 0);
+      const delta = net - (me?.startChips || 0);
       if (delta !== 0) {
         const next = normalizeProfile({
           ...profile,
@@ -738,7 +844,7 @@ export default function App() {
   const oState = onlineViewRef.current;
   const viewForRender = match ? buildView(match, mySeatRef.current) : (oState ? rotateView(oState, mySeatRef.current) : null);
   const g = match;
-  const playersUi = g ? g.players : (oState?.players || []);
+  const playersUi = g ? g.players : (oState?.players || oState?.seats || []);
   const phaseUi = g ? g.phase : (oState?.phase || 'betting');
   const turnSeatUi = g ? g.turn : (oState?.activeSeat ?? -1);
   const potUi = g ? g.pot : (oState?.pot || 0);
@@ -748,29 +854,18 @@ export default function App() {
   const turnPlayer = playersUi.find((p) => p.seat === turnSeatUi) || null;
   const myTurn = phaseUi === 'betting' && turnSeatUi === mySeat;
   const acts = myTurn ? (g ? legalActions(g) : (oState?.turnActions || [])) : [];
-  const variantUi = g ? g.variant : (oState?.variant || 'seotda');
+  const roundsLimitUi = g ? g.roundsLimit : (oState?.roundsLimit ?? 5);
 
-  const tierOf = (h) => {
-    if (!h) return null;
-    if (h.gwang) return { title: '최강패', icon: '👑', cls: 't-s', advice: '올인 각!' };
-    if (h.ddang) return { title: '땡', icon: '🔥', cls: 't-s', advice: '공격 · 레이즈 추천' };
-    if (h.score >= 1650) return { title: '강패', icon: '🔥', cls: 't-a', advice: '공격 · 레이즈 추천' };
-    if (h.key === 'amhaeng') return { title: '역전패', icon: '✨', cls: 't-a', advice: '광땡 상대로 역전!' };
-    if (h.key === 'ddangjabi') return { title: '역전패', icon: '✨', cls: 't-a', advice: '땡 상대로 역전!' };
-    if (h.score >= 60) return { title: '중간패', icon: '⚡', cls: 't-b', advice: '적당히 콜' };
-    if (h.score > 0) return { title: '약패', icon: '⚠️', cls: 't-c', advice: '블러핑 아니면 조심' };
-    return { title: '망통', icon: '💀', cls: 't-d', advice: '과감히 다이 추천' };
-  };
-
-  const myHandInfo = (() => {
-    if (!myPlayer || variantUi === 'indian') return null;
-    const cs = myPlayer.cards || [];
-    if (cs.length === 2 && cs.every((c) => c && c.n != null)) {
-      const h = evaluate(cs);
-      return { hand: h, tier: tierOf(h) };
-    }
+  const myHand = (() => {
+    const cs = myPlayer?.cards || [];
+    if (cs.length === 2 && cs[0]?.n != null && cs[1]?.n != null) return evaluate(cs);
     return null;
   })();
+  const myDebt = myPlayer?.debt || 0;
+  const myLoans = myPlayer?.loans || 0;
+  const loanLeft = MAX_LOANS - myLoans;
+  const loanInfo = loanPlan(g ? g.tableId : (oState?.tableId || 'alley'));
+  const finalRankingUi = g?.finalRanking || oState?.finalRanking || null;
 
   useEffect(() => {
     setMyRevealed(false);
@@ -804,7 +899,7 @@ export default function App() {
               {muted ? '🔇' : '🔊'}
             </button>
             <div className="brand">
-              <div className="brand-sub">SBS 예능 타짜 스타일 · 3D 섯다</div>
+              <div className="brand-sub">런닝맨 스타일 · 20장 카드게임</div>
               <h1>타짜픽</h1>
               <div className="brand-en">TAZZA PICK</div>
             </div>
@@ -826,6 +921,7 @@ export default function App() {
               <span className="chip-ico">●</span>
               <b>{fmt(profile.chips)}</b>
               <i>칩</i>
+              {profile.debt > 0 && <span className="debt-tag">빚 {fmt(profile.debt)}</span>}
             </div>
           </div>
 
@@ -845,19 +941,38 @@ export default function App() {
             </div>
           </div>
 
+          {profile.chips < TABLES.alley.buyIn && (
+            <div className="lobby-loan">
+              <div className="ll-text">
+                <b>💸 칩이 바닥났다!</b>
+                <i>협회 긴급 대출로 다시 앉아보자 · 상환 {fmt(LOBBY_LOAN.repay)}칩</i>
+              </div>
+              <button
+                className="ll-btn"
+                onClick={() => {
+                  const r = loanProfile(profile);
+                  if (!r.ok) return showToast(r.reason);
+                  commitProfile(r.profile);
+                  audio.play('chip');
+                  showToast(r.msg);
+                }}
+              >+{fmt(LOBBY_LOAN.amount)}칩</button>
+            </div>
+          )}
+
           <div className="mode-list">
-            <button className="mode-card indian" onClick={() => { audio.play('click'); startAIMatch('indian', 'alley'); }}>
-              <span className="mode-emoji">🃏</span>
+            <button className="mode-card main" onClick={() => { audio.play('click'); startAIMatch(null); }}>
+              <span className="mode-emoji">🏃</span>
               <span className="mode-text">
-                <b>초간단 인디언 포커</b>
-                <i>추천 · 10초 컷 숫자 대결</i>
+                <b>런닝맨 20장 타짜</b>
+                <i>추천 · 1장 공개 1장 비밀 · {rounds > 0 ? `${rounds}라운드 승부` : '무제한 승부'}</i>
               </span>
               <span className="mode-arrow">›</span>
             </button>
             <button className="mode-card ai" onClick={() => { audio.play('click'); setScreen('ai'); }}>
               <span className="mode-emoji">🤖</span>
               <span className="mode-text">
-                <b>혼자 하기</b>
+                <b>테이블 고르기</b>
                 <i>AI 타짜 3명과 대결</i>
               </span>
               <span className="mode-arrow">›</span>
@@ -882,7 +997,7 @@ export default function App() {
 
           <div className="quick-row">
             <button className="quick" onClick={() => setScreen('shop')}>🛒 칩 상점</button>
-            <button className="quick" onClick={() => setOverlay('rules')}>📖 족보·규칙</button>
+            <button className="quick" onClick={() => setOverlay('rules')}>📖 규칙</button>
             <button className="quick" onClick={() => setOverlay('rules')}>🏆 계급 안내</button>
           </div>
 
@@ -898,7 +1013,7 @@ export default function App() {
             <h2>AI 타짜 대결</h2>
             <div style={{ width: 40 }} />
           </header>
-          <p className="sub-desc">판돈이 클수록 AI도 독해집니다. 이길수록 계급이 올라갑니다.</p>
+          <p className="sub-desc">1~10 카드 20장 중 2장! 1장은 모두에게 공개, 1장은 나만 봅니다. 합이 높으면 승리, 같은 숫자 두 장은 더블!</p>
           <div className="table-list">
             {Object.values(TABLES).map((t) => {
               const locked = !ranks.tables.includes(t.id);
@@ -925,6 +1040,10 @@ export default function App() {
               );
             })}
           </div>
+          <div className="round-block">
+            <b className="round-label">몇 라운드 승부?</b>
+            <RoundPicker value={rounds} onChange={(v) => { audio.play('click'); setRounds(v); }} />
+          </div>
           <div className="table-preview">
             <div className={`felt-preview ${profile.skins.table}`} />
             <div>
@@ -932,7 +1051,7 @@ export default function App() {
               <i>보유 {fmt(profile.chips)}칩 · {profile.skins.table === 'green' ? '그린 펠트' : profile.skins.table === 'royal' ? '로열 레드' : '블랙 VIP'}</i>
             </div>
           </div>
-          <button className="primary big" onClick={() => startAIMatch('seotda')}>테이블 입장 · {fmt(TABLES[tableId].buyIn)}칩</button>
+          <button className="primary big" onClick={() => startAIMatch()}>테이블 입장 · {fmt(TABLES[tableId].buyIn)}칩</button>
           <button className="plain" onClick={() => setScreen('shop')}>찬스권 사러 가기 →</button>
         </div>
       )}
@@ -954,15 +1073,20 @@ export default function App() {
               </button>
             ))}
           </div>
+          <div className="round-block">
+            <b className="round-label">몇 라운드 승부?</b>
+            <RoundPicker value={rounds} onChange={(v) => { audio.play('click'); setRounds(v); }} />
+          </div>
           <div className="rule-mini">
             <b>진행 방식</b>
             <ul>
-              <li>각자 2장 중 1장은 공개, 1장은 손으로 쪼아봅니다.</li>
+              <li>1~10 카드 20장에서 각자 2장, 1장은 공개·1장은 나만.</li>
+              <li>합이 높으면 승리, 같은 숫자 두 장은 더블(땡)!</li>
               <li>콜·하프·더블·올인·다이로 칩을 겁니다.</li>
-              <li>칩이 0이 되면 파산 탈락, 마지막 1인이 승리.</li>
+              <li>정해진 라운드가 끝나면 순칩(빚 제외) 1위가 우승.</li>
             </ul>
           </div>
-          <button className="primary big" onClick={startLocalMatch}>{localCount}인 게임 시작</button>
+          <button className="primary big" onClick={startLocalMatch}>{localCount}인 · {rounds > 0 ? `${rounds}라운드` : '무제한'} 시작</button>
         </div>
       )}
 
@@ -1032,7 +1156,13 @@ export default function App() {
             {roomInfo.roster.length < 2 && <div className="room-empty">친구를 기다리는 중…</div>}
           </div>
           {roomInfo.isHost ? (
-            <button className="primary big" onClick={hostStartOnline} disabled={roomInfo.roster.length < 2}>게임 시작</button>
+            <>
+              <div className="round-block">
+                <b className="round-label">몇 라운드 승부?</b>
+                <RoundPicker value={rounds} onChange={(v) => { audio.play('click'); setRounds(v); }} />
+              </div>
+              <button className="primary big" onClick={hostStartOnline} disabled={roomInfo.roster.length < 2}>게임 시작 · {rounds > 0 ? `${rounds}라운드` : '무제한'}</button>
+            </>
           ) : (
             <div className="waiting">방장이 시작하기를 기다리는 중…</div>
           )}
@@ -1052,12 +1182,11 @@ export default function App() {
             <div className="game-title">
               <b>{TABLES[g?.tableId || 'alley'].name}</b>
               <span>
-                {roundUi}판 · 앤티 {fmt(anteUi)}
-                {variantUi === 'indian' ? ' · 인디언 포커' : ''}
+                {roundUi} / {roundsLimitUi > 0 ? roundsLimitUi : '∞'} 라운드 · 앤티 {fmt(anteUi)}
                 {online ? ' · 친선전' : ''}
               </span>
             </div>
-            <button className="jokbo-btn" onClick={() => { audio.play('click'); setOverlay('jokbo'); }}>족보표</button>
+            <button className="jokbo-btn" onClick={() => { audio.play('click'); setOverlay('rules'); }}>? 룰</button>
             <div className="pot-badge">
               <span>판돈</span>
               <b>{fmt(potUi)}</b>
@@ -1076,8 +1205,10 @@ export default function App() {
                 <div className="opp-body">
                   <div className="opp-name">{p.name}</div>
                   <div className="opp-chips">● {fmt(p.chips)}</div>
+                  {p.cards?.[0]?.n != null && !p.folded && <div className="opp-open">공개 {p.cards[0].n}</div>}
                   {p.bet > 0 && !p.folded && <div className="opp-bet">베팅 {fmt(p.bet)}</div>}
-                {p.folded && <div className="opp-bet folded-text">다이</div>}
+                  {p.debt > 0 && <div className="opp-debt">빚 {fmt(p.debt)}</div>}
+                  {p.folded && <div className="opp-bet folded-text">다이</div>}
                 </div>
                 {turnSeatUi === p.seat && phaseUi === 'betting' && <span className="thinking">…</span>}
                 {p.folded && <span className="fold-tag">다이</span>}
@@ -1091,20 +1222,14 @@ export default function App() {
 
           {peekHint && roundUi === 1 && (
             <div className="peek-hint">
-              <span>👆 내 숨은 패를 위로 끌어서 쪼아보세요</span>
-            </div>
-          )}
-
-          {variantUi === 'indian' && (
-            <div className="indian-hint">
-              <b>🃏 인디언 포커</b>
-              <span>내 숫자는 안 보여요 · 상대 패를 보고 베팅!</span>
+              <span>🃏 공개 1장 + 비밀 1장 · 합이 높으면 승리!</span>
+              <i>같은 숫자 두 장이면 더블(땡) 최강</i>
             </div>
           )}
 
           <div className="my-zone">
             <div className="chance-strip">
-              {(variantUi === 'indian' ? [CHANCES.boost] : Object.values(CHANCES)).map((c) => {
+              {Object.values(CHANCES).map((c) => {
                 const left = chanceLeft(c.key);
                 return (
                   <button
@@ -1126,6 +1251,7 @@ export default function App() {
                 <div className="my-name">
                   {myPlayer?.name || profile.nickname}
                   <span className="my-chip">● {fmt(myPlayer?.chips ?? 0)}</span>
+                  {myDebt > 0 && <span className="my-debt">빚 {fmt(myDebt)}</span>}
                 </div>
                 <div className="my-sub">
                   {myPlayer?.folded ? '다이 — 이번 판 관망' : myTurn ? '내 차례! 베팅하세요' : `${turnPlayer?.name || ''} 차례`}
@@ -1133,19 +1259,27 @@ export default function App() {
                 </div>
               </div>
 
-              {variantUi !== 'indian' && myHandInfo && (myRevealed || phaseUi === 'showdown') && (
-                <div className={`hand-read ${myHandInfo.tier.cls}`}>
-                  <span className="hr-tier">{myHandInfo.tier.icon} {myHandInfo.tier.title}</span>
-                  <span className="hr-name">{myHandInfo.hand.name}</span>
-                  <span className="hr-desc">{myHandInfo.hand.desc}</span>
-                  <span className="hr-adv">{myHandInfo.tier.advice}</span>
-                </div>
-              )}
-              {variantUi !== 'indian' && !myRevealed && phaseUi === 'betting' && (
-                <button className="peek-btn" onClick={() => { table3dRef.current?.revealMine(); setMyRevealed(true); }}>
-                  🃏 내 패 쪼아보기 <i>패 강도도 알려드려요</i>
+              <ScoreBadge hand={phaseUi === 'betting' || phaseUi === 'showdown' ? myHand : null} />
+
+              <div className="loan-row">
+                <button
+                  className="loan-btn"
+                  onClick={() => onLoan(false)}
+                  disabled={phaseUi !== 'betting' || loanLeft <= 0 || myPlayer?.out}
+                >
+                  💸 긴급 대출 <i>+{fmt(loanInfo.amount)}</i>
+                  <em>상환 {fmt(loanInfo.repay)}</em>
                 </button>
-              )}
+                {myDebt > 0 && (
+                  <button
+                    className="repay-btn"
+                    onClick={() => onLoan(true)}
+                    disabled={(myPlayer?.chips || 0) < myDebt}
+                  >빚 상환</button>
+                )}
+                <span className="loan-left">대출 {Math.max(0, loanLeft)}/{MAX_LOANS}</span>
+              </div>
+
               <div className="action-grid">
                 {myTurn ? (
                   <>
@@ -1191,7 +1325,7 @@ export default function App() {
               <div className="sheet" onClick={(e) => e.stopPropagation()}>
                 <div className="sheet-handle" />
                 <h3>게임 메뉴</h3>
-                <button className="menu-item" onClick={() => { setOverlay('rules'); }}>📖 족보 · 규칙</button>
+                <button className="menu-item" onClick={() => { setOverlay('rules'); }}>📖 규칙 보기</button>
                 <button className="menu-item" onClick={() => { setMuted((m) => { audio.setMuted(!m); return !m; }); }}>{muted ? '🔇 소리 켜기' : '🔊 소리 끄기'}</button>
                 {!online && <button className="menu-item" onClick={() => { setOverlay(null); setScreen('shop'); }}>🛒 칩 상점</button>}
                 <button className="menu-item danger" onClick={leaveTable}>🚪 테이블 나가기</button>
@@ -1204,7 +1338,10 @@ export default function App() {
               <div className="result-card">
                 <div className="result-head">
                   <h3>{resultData.winners.includes(mySeat) ? (resultData.winners.length > 1 ? '판돈 분배' : '승리!') : '패배'}</h3>
-                  <div className="result-pot">판돈 {fmt(resultData.pot)}</div>
+                  <div className="result-pot">
+                    {resultData.round ? `${resultData.round} / ${resultData.roundsLimit > 0 ? resultData.roundsLimit : '∞'} 라운드` : ''}
+                    {resultData.round ? ' · ' : ''}판돈 {fmt(resultData.pot)}
+                  </div>
                 </div>
                 <div className="result-entries">
                   {resultData.entries.map((e) => (
@@ -1213,7 +1350,7 @@ export default function App() {
                       <div className="rr-cards">
                         {e.cards.map((c, i) => <MiniCard key={i} n={c.n} s={c.s} small />)}
                       </div>
-                      <div className="rr-hand">{e.hand}</div>
+                      <div className={`rr-hand ${e.ddang ? 'ddang' : ''}`}>{e.hand}</div>
                       <div className="rr-won">{e.won > 0 ? `+${fmt(e.won)}` : '—'}</div>
                     </div>
                   ))}
@@ -1235,7 +1372,7 @@ export default function App() {
                     if (online && !hostRef.current) {
                       setResultData(null);
                       if (phaseUi === 'matchover') {
-                        setMatchData({ winner: oState?.matchWinner, delta: 0, ranked: false });
+                        setMatchData({ winnerSeat: oState?.matchWinner, meSeat: mySeat, standings: finalRankingUi || [], delta: 0, ranked: false });
                         setOverlay('match');
                       }
                       return;
@@ -1243,7 +1380,7 @@ export default function App() {
                     goNextRound();
                   }}
                 >
-                  {phaseUi === 'matchover' ? '결과 보기' : '다음 판'}
+                  {phaseUi === 'matchover' ? '최종 결과 보기' : '다음 라운드'}
                 </button>
               </div>
             </div>
@@ -1252,8 +1389,10 @@ export default function App() {
           {overlay === 'match' && matchData && (
             <div className="result-overlay">
               <div className="result-card match">
-                <div className="match-emoji">{matchData.winner === mySeat ? '🏆' : '💸'}</div>
-                <h3>{matchData.winner === mySeat ? '타짜 승리!' : matchData.winner == null ? '무승부' : '패배…'}</h3>
+                <div className="match-emoji">{matchData.winnerSeat === mySeat ? '🏆' : '💸'}</div>
+                <h3>
+                  {matchData.winnerSeat === mySeat ? '타짜 우승!' : matchData.winnerSeat == null ? '무승부' : `${(matchData.standings || []).find((s) => s.seat === matchData.winnerSeat)?.name || '상대'} 우승`}
+                </h3>
                 {matchData.ranked ? (
                   <div className={`delta ${matchData.delta >= 0 ? 'up' : 'down'}`}>
                     {matchData.delta >= 0 ? '+' : ''}{fmt(matchData.delta)} 칩
@@ -1261,7 +1400,26 @@ export default function App() {
                 ) : (
                   <div className="delta">친선전 · 칩 변동 없음</div>
                 )}
+                {matchData.debt > 0 && (
+                  <div className="settle-note">최종 순칩 {fmt((matchData.chips || 0) - matchData.debt)} · 미상환 빚 {fmt(matchData.debt)}</div>
+                )}
+                {matchData.debtBust && <div className="debt-bust">💀 빚더미 탈락… 협회가 손목을 잡았다</div>}
+                {matchData.repaid > 0 && <div className="settle-note">로비 빚 {fmt(matchData.repaid)}칩 자동 상환 완료</div>}
                 {matchData.rankUp && <div className="rank-up">🎉 계급 승급 — {matchData.rankUp.name}</div>}
+                {(matchData.standings || []).length > 0 && (
+                  <div className="final-rank">
+                    <div className="fr-head">최종 순위 · 순칩(빚 제외)</div>
+                    {matchData.standings.map((s) => (
+                      <div key={s.seat} className={`fr-row ${s.rank === 1 ? 'win' : ''} ${s.seat === mySeat ? 'me' : ''}`}>
+                        <span className="fr-rank">{s.rank}</span>
+                        <span className="fr-name">{s.name}{s.seat === mySeat ? ' (나)' : ''}</span>
+                        <span className="fr-chips">● {fmt(s.chips)}</span>
+                        {s.debt > 0 && <span className="fr-debt">빚 {fmt(s.debt)}</span>}
+                        <span className={`fr-net ${s.net >= 0 ? 'up' : 'down'}`}>{s.net >= 0 ? '+' : ''}{fmt(s.net)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="match-stats">
                   <span>보유 {fmt(profile.chips)}칩</span>
                   <span>최고 {fmt(profile.peak)}칩</span>
@@ -1289,6 +1447,41 @@ export default function App() {
               🆘 파산 구제 지원 받기 (+500칩)
             </button>
           )}
+          <div className="shop-section">
+            <h3>💸 협회 긴급 대출</h3>
+            <div className="shop-item loan-shop">
+              <span className="si-ico">🏦</span>
+              <div className="si-body">
+                <b>긴급 대출 <em>+{fmt(LOBBY_LOAN.amount)}칩</em></b>
+                <i>이자 30% · 상환 {fmt(LOBBY_LOAN.repay)}칩 · 남은 대출 {Math.max(0, LOBBY_LOAN.max - (profile.loans || 0))}회</i>
+                {profile.debt > 0 && <i className="debt-line">현재 빚 {fmt(profile.debt)}칩</i>}
+              </div>
+              <div className="loan-shop-btns">
+                <button
+                  className="buy"
+                  onClick={() => {
+                    const r = loanProfile(profile);
+                    if (!r.ok) return showToast(r.reason);
+                    commitProfile(r.profile);
+                    audio.play('chip');
+                    showToast(r.msg);
+                  }}
+                >대출</button>
+                {profile.debt > 0 && (
+                  <button
+                    className="buy repay"
+                    onClick={() => {
+                      const r = repayProfileLoan(profile);
+                      if (!r.ok) return showToast(r.reason);
+                      commitProfile(r.profile);
+                      audio.play('chip');
+                      showToast(r.msg);
+                    }}
+                  >상환</button>
+                )}
+              </div>
+            </div>
+          </div>
           <div className="shop-section">
             <h3>찬스권</h3>
             <div className="shop-list">
@@ -1470,77 +1663,44 @@ export default function App() {
         <div className="sheet-overlay" onClick={() => setOverlay(null)}>
           <div className="sheet tall" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
-            <h3>타짜픽 규칙</h3>
-            <div className="rule-block">
-              <b>1장 오픈 섯다</b>
-              <p>1~10 숫자패 20장에서 2장을 받습니다. 한 장은 테이블에 공개되고, 나머지 한 장은 손으로 쪼아 확인합니다. 상대의 공개패를 보고 족보를 추리하세요.</p>
+            <h3>런닝맨 타짜 · 20장 게임</h3>
+            <div className="rule-hero">
+              <b>1~10 카드 20장 중 2장!</b>
+              <p>1장은 모두에게 공개, 1장은 나만 보기.<br />합이 높으면 승리! (같은 숫자면 더블!)</p>
             </div>
             <div className="rule-block">
-              <b>족보 (강한 순)</b>
-              <div className="jokbo">
-                {[
-                  ['삼팔광땡', '3·8'], ['일팔광땡', '1·8'], ['일삼광땡', '1·3'], ['장땡', '10·10'],
-                  ['구땡', '9·9'], ['알리', '1·2'], ['독사', '1·4'], ['구삥', '1·9'],
-                  ['장삥', '1·10'], ['장사', '4·10'], ['세륙', '4·6'], ['갑오', '9끗'],
-                ].map(([n, c]) => <span key={n}><b>{n}</b><i>{c}</i></span>)}
-              </div>
-              <p className="jokbo-note">역전 족보 — <b>땡잡이(3·7)</b>는 땡을 잡고, <b>암행어사(4·7)</b>는 광땡(삼팔 제외)과 땡잡이를 잡습니다.</p>
+              <b>이기는 법</b>
+              <p>
+                · 두 장의 <b>합</b>이 높으면 승리 (최소 3 ~ 최대 19)<br />
+                · 같은 숫자 두 장은 <b>더블(땡)</b> — 어떤 합보다 강함<br />
+                · 더블끼리는 10 더블이 최강 (10 &gt; 9 &gt; … &gt; 1)<br />
+                · 합이 같으면 <b>공개 카드가 높은 쪽</b> 승리, 공개 카드도 같으면 판돈 분배
+              </p>
             </div>
             <div className="rule-block">
               <b>베팅</b>
               <p>체크 · 콜 · 하프(1.5배) · 더블(2배) · 올인 · 다이. 한 판에 레이즈는 3번까지.</p>
             </div>
             <div className="rule-block">
+              <b>{rounds > 0 ? `${rounds}라운드 승부` : '무제한 승부'}</b>
+              <p>정해진 라운드가 끝나거나 생존자가 1명만 남으면 종료.<br /><b>최종 순칩 = 보유 칩 − 미상환 대출(원금+이자)</b> 로 순위를 정합니다.</p>
+            </div>
+            <div className="rule-block">
+              <b>💸 긴급 대출</b>
+              <p>
+                테이블별 원금 ({Object.values(TABLES).map((t) => `${t.name} +${fmt(loanPlan(t.id).amount)}`).join(' · ')})<br />
+                이자 30% · 게임당 {MAX_LOANS}회 · 중도 상환 가능.<br />
+                최종 정산에서 빚이 남으면 <b>빚더미 탈락</b>.
+              </p>
+            </div>
+            <div className="rule-block">
               <b>찬스권</b>
-              <p>👁️ 엿보기 — 상대 숨은 패 1장 공개<br />🃏 밑장 빼기 — 내 숨은 패 교체<br />🔥 판돈 2배 — 이번 판 판돈 2배</p>
+              <p>👁️ 엿보기 — 상대 히든 카드 공개<br />🃏 밑장 빼기 — 내 히든 카드 교체<br />🔥 판돈 2배 — 이번 판 판돈 2배</p>
             </div>
             <div className="rule-block">
               <b>계급</b>
               <p>{RANKS.map((r) => `${r.name} ${fmt(r.min)}`).join(' → ')}</p>
             </div>
-            <button className="primary big" onClick={() => setOverlay(null)}>닫기</button>
-          </div>
-        </div>
-      )}
-
-      {/* ============ 족보표 ============ */}
-      {overlay === 'jokbo' && (
-        <div className="sheet-overlay" onClick={() => setOverlay(null)}>
-          <div className="sheet tall" onClick={(e) => e.stopPropagation()}>
-            <div className="sheet-handle" />
-            <h3>한눈에 보는 족보</h3>
-            <div className="jokbo-hero">
-              <b>이것만 기억하세요</b>
-              <p>① 같은 숫자 두 장(땡)이 최강 → ② 1+2(알리) → ③ 나머지는 두 수의 합 끝자리(끗)</p>
-            </div>
-            <div className="jokbo-rank">
-              <div className="jk-row s">
-                <span className="jk-tier">👑 1위</span>
-                <div className="jk-body"><b>광땡</b><i>3·8 &gt; 1·8 &gt; 1·3 (광이 붙은 땡)</i></div>
-                <span className="jk-cards"><MiniCard n={3} small /><MiniCard n={8} small /></span>
-              </div>
-              <div className="jk-row s">
-                <span className="jk-tier">🔥 2위</span>
-                <div className="jk-body"><b>땡</b><i>10·10 &gt; 9·9 &gt; … &gt; 1·1 (같은 숫자)</i></div>
-                <span className="jk-cards"><MiniCard n={10} small /><MiniCard n={10} small /></span>
-              </div>
-              <div className="jk-row a">
-                <span className="jk-tier">⭐ 3위</span>
-                <div className="jk-body"><b>특수 족보</b><i>알리(1·2) &gt; 독사(1·4) &gt; 구삥(1·9) &gt; 장삥(1·10) &gt; 장사(4·10) &gt; 세륙(4·6)</i></div>
-                <span className="jk-cards"><MiniCard n={1} small /><MiniCard n={2} small /></span>
-              </div>
-              <div className="jk-row b">
-                <span className="jk-tier">🔢 4위</span>
-                <div className="jk-body"><b>끗</b><i>두 수를 더한 끝자리 — 갑오(9) &gt; 8끗 &gt; … &gt; 1끗 &gt; 망통(0)</i></div>
-                <span className="jk-cards"><MiniCard n={6} small /><MiniCard n={7} small /></span>
-              </div>
-              <div className="jk-row rev">
-                <span className="jk-tier">✨ 역전</span>
-                <div className="jk-body"><b>땡잡이 · 암행어사</b><i>땡잡이(3·7)는 땡을, 암행어사(4·7)는 광땡(삼팔 제외)과 땡잡이를 잡습니다</i></div>
-                <span className="jk-cards"><MiniCard n={3} small /><MiniCard n={7} small /></span>
-              </div>
-            </div>
-            <div className="jokbo-tip">💡 공개된 상대 패 1장으로 유추하세요. 예: 상대 공개패가 10이면 장삥·장사·10땡을 조심!</div>
             <button className="primary big" onClick={() => setOverlay(null)}>이해했어요</button>
           </div>
         </div>

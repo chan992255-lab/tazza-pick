@@ -80,64 +80,73 @@ function cardFaceTexture(n, s) {
   const c = makeCanvas(W, H);
   const ctx = c.getContext('2d');
   const g = ctx.createLinearGradient(0, 0, W, H);
-  g.addColorStop(0, '#fbf5e6');
-  g.addColorStop(0.5, '#f4ead4');
-  g.addColorStop(1, '#e9dcc0');
+  g.addColorStop(0, '#fdf8ec');
+  g.addColorStop(0.55, '#f4ead4');
+  g.addColorStop(1, '#e4d5b4');
   ctx.fillStyle = g;
   roundRect(ctx, 6, 6, W - 12, H - 12, 18);
   ctx.fill();
 
-  // 테두리
-  ctx.strokeStyle = 'rgba(150,40,40,0.55)';
+  // 테두리 — 다크 럭셔리 금장
+  ctx.strokeStyle = 'rgba(150,40,40,0.5)';
   ctx.lineWidth = 3;
   roundRect(ctx, 14, 14, W - 28, H - 28, 14);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(190,150,60,0.5)';
-  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = 'rgba(190,150,60,0.55)';
+  ctx.lineWidth = 1.6;
   roundRect(ctx, 22, 22, W - 44, H - 44, 10);
   ctx.stroke();
 
+  // 은은한 화투 꽃 무늬 배경
+  ctx.save();
+  ctx.globalAlpha = 0.16;
+  drawFlower(ctx, n, W * 0.5, H * 0.55, 2.0);
+  ctx.restore();
+
   // 모서리 숫자
   ctx.fillStyle = MONTH_COLOR[n];
-  ctx.font = 'bold 64px "Noto Serif KR", Georgia, serif';
+  ctx.font = '900 62px "Noto Serif KR", Georgia, serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText(String(n), 34, 30);
+  ctx.fillText(String(n), 32, 28);
   ctx.save();
-  ctx.translate(W - 34, H - 30);
+  ctx.translate(W - 32, H - 28);
   ctx.rotate(Math.PI);
   ctx.fillText(String(n), 0, 0);
   ctx.restore();
 
-  // 월 이름 (세로)
-  ctx.save();
-  ctx.translate(W * 0.5, 74);
-  ctx.fillStyle = 'rgba(70,45,30,0.85)';
-  ctx.font = '600 26px "Noto Serif KR", serif';
+  // 한가운데 큰 숫자 — 한눈에 들어오게
+  const size = n === 10 ? 176 : 212;
   ctx.textAlign = 'center';
-  const chars = MONTHS[n].split('');
-  chars.forEach((ch, i) => ctx.fillText(ch, 0, i * 28));
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = 'rgba(120,70,20,0.35)';
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetY = 4;
+  const numGrad = ctx.createLinearGradient(W * 0.5, H * 0.28, W * 0.5, H * 0.78);
+  numGrad.addColorStop(0, '#3a2210');
+  numGrad.addColorStop(0.55, '#1d1207');
+  numGrad.addColorStop(1, '#5a3a16');
+  ctx.fillStyle = numGrad;
+  ctx.font = `900 ${size}px "Noto Serif KR", Georgia, serif`;
+  ctx.fillText(String(n), W * 0.5, H * 0.52);
   ctx.restore();
 
-  drawFlower(ctx, n, W * 0.5, H * 0.5 + 6, 1.5);
-
-  // 광 표시
-  if ([1, 3, 8].includes(n)) {
-    ctx.fillStyle = 'rgba(200,160,40,0.92)';
-    ctx.beginPath();
-    ctx.arc(W - 58, 62, 25, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#3a2408';
-    ctx.font = 'bold 28px "Noto Serif KR", serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('光', W - 58, 63);
-  }
-  // 사본 표시
-  ctx.fillStyle = 'rgba(120,90,60,0.4)';
+  // 아래쪽 작은 표식 (같은 숫자 사본 구분)
+  ctx.fillStyle = 'rgba(120,90,60,0.55)';
   ctx.beginPath();
-  ctx.arc(W * 0.5, H - 46, s === 0 ? 5 : 9, 0, Math.PI * 2);
+  ctx.arc(W * 0.5 - 14, H - 44, s === 0 ? 5 : 4, 0, Math.PI * 2);
   ctx.fill();
+  if (s === 1) {
+    ctx.beginPath();
+    ctx.arc(W * 0.5 + 14, H - 44, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(140,105,60,0.5)';
+  ctx.font = '700 18px "Noto Serif KR", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('타짜', W * 0.5, H - 22);
 
   const tex = new THREE.CanvasTexture(c);
   tex.anisotropy = 4;
