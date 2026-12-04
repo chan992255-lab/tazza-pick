@@ -663,19 +663,20 @@ export default function App() {
         }
       }
       const decision = aiDecide(gg);
-      if (!decision) return;
-      const res = applyAction(gg, decision.type);
-      if (res) {
-        if (decision.taunt && decision.type !== 'die') {
-          setTaunt({ seat: gg.turn, text: decision.taunt, id: Math.random() });
-          clearTimeout(tauntTimer.current);
-          tauntTimer.current = setTimeout(() => setTaunt(null), 2800);
-        }
-        if (decision.type === 'die') {
-          // 다이는 자막만
-        }
-        afterAction();
+      let res = decision ? applyAction(gg, decision.type) : null;
+      if (!res) {
+        // 어떤 이유로든 행동이 성립하지 않으면 합법 행동으로 반드시 한 수를 둔다 (멈춤 방지)
+        const fallback = legalActions(gg);
+        if (!fallback.length) return;
+        res = applyAction(gg, fallback[fallback.length - 1].type);
+        if (!res) return;
       }
+      if (decision?.taunt && decision.type !== 'die') {
+        setTaunt({ seat: gg.turn, text: decision.taunt, id: Math.random() });
+        clearTimeout(tauntTimer.current);
+        tauntTimer.current = setTimeout(() => setTaunt(null), 2800);
+      }
+      afterAction();
     }, 1000 + Math.random() * 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
