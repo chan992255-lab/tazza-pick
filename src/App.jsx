@@ -4,7 +4,8 @@ import {
   TABLES, RANKS, CHANCES, SKINS, fmt, newMatch, legalActions, applyAction, showdown,
   nextRound, useChance, publicView, current, toCall, rankOf,
 } from './game/engine.js';
-import { PERSONAS, aiDecide, aiChance } from './game/ai.js';
+import { PERSONAS, aiDecide, aiDecideIndian, aiChance } from './game/ai.js';
+import { evaluate } from './game/seotda.js';
 import { audio } from './audio.js';
 import {
   supabase, loadProfile, saveProfile, normalizeProfile, applyRanks, buyItem, addChips,
@@ -60,6 +61,7 @@ export default function App() {
   const [roomInfo, setRoomInfo] = useState(null);
   const [joinCode, setJoinCode] = useState('');
   const [localCount, setLocalCount] = useState(3);
+  const [myRevealed, setMyRevealed] = useState(false);
   const [tableId, setTableId] = useState('alley');
   const [busy, setBusy] = useState('');
   const [resultData, setResultData] = useState(null);
@@ -163,11 +165,12 @@ export default function App() {
         cards: p.cards.map((c, i) => {
           const revealAll = g.phase === 'showdown' || g.phase === 'matchover';
           const peeked = !!g.peekedBy[viewerSeat]?.[p.seat];
-          const visible = i === 0 || revealAll || peeked;
+          const indian = g.variant === 'indian';
           const mine = p.seat === viewerSeat;
+          const visible = indian ? (!mine || revealAll) : (i === 0 || revealAll || peeked);
           return {
             id: `${g.round}-${p.seat}-${i}-${c.id}`,
-            n: visible || mine ? c.n : null,
+            n: indian && mine && !revealAll ? null : (visible || mine ? c.n : null),
             s: c.s,
             known: visible,
             open: i === 0,
@@ -198,6 +201,7 @@ export default function App() {
       },
     });
     t.attachPointer(mySeatRef.current);
+    t.setPeekEnabled(matchRef.current?.variant !== 'indian');
     table3dRef.current = t;
     const ro = new ResizeObserver(() => t.resize());
     ro.observe(canvasRef.current.parentElement);
@@ -222,10 +226,11 @@ export default function App() {
   }, [peekHint]);
 
   // ---------- 매치 시작 ----------
-  const startAIMatch = () => {
-    const t = TABLES[tableId];
+  const startAIMatch = (variant = 'seotda', tableOverride = null) => {
+    const tid = tableOverride || tableId;
+    const t = TABLES[tid];
     const ranks = applyRanks(profile);
-    if (!ranks.tables.includes(tableId)) {
+    if (!ranks.tables.includes(tid)) {
       showToast('아직 잠긴 테이블이에요');
       return;
     }
@@ -241,15 +246,16 @@ export default function App() {
       { id: 'ai2', name: PERSONAS.tiger.name, kind: 'ai', persona: 'tiger', chips: t.buyIn },
       { id: 'ai3', name: PERSONAS.giraffe.name, kind: 'ai', persona: 'giraffe', chips: t.buyIn },
     ];
-    matchRef.current = newMatch({ mode: 'ai', tableId, players });
+    matchRef.current = newMatch({ mode: 'ai', tableId: tid, players, variant });
     mySeatRef.current = 0;
     bankedRef.current = false;
     onlineViewRef.current = null;
+    setMyRevealed(false);
     setScreen('table');
     setOverlay(null);
     setResultData(null);
     setMatchData(null);
-    setPeekHint(true);
+    setPeekHint(variant !== 'indian');
     setTick((x) => x + 1);
   };
 
@@ -447,6 +453,7 @@ export default function App() {
       dealer: g.dealer,
       ante: g.ante,
       round: g.round,
+      variant: g.variant,
       result: g.result,
       matchWinner: g.matchWinner,
       chanceUsed: g.chanceUsed,
@@ -565,7 +572,7 @@ export default function App() {
       if (!matchRef.current || matchRef.current.phase !== 'betting') return;
       const gg = matchRef.current;
       const ch = aiChance(gg);
-      if (ch) {
+      if (ch && gg.variant !== 'indian') {
         const r = useChance(gg, gg.turn, ch.kind, null);
         if (r.ok) {
           if (ch.taunt) {
@@ -578,7 +585,7 @@ export default function App() {
           return;
         }
       }
-      const decision = aiDecide(gg);
+      const decision = gg.variant === 'indian' ? aiDecideIndian(gg) : aiDecide(gg);
       if (!decision) return;
       const res = applyAction(gg, decision.type);
       if (res) {
@@ -741,6 +748,33 @@ export default function App() {
   const turnPlayer = playersUi.find((p) => p.seat === turnSeatUi) || null;
   const myTurn = phaseUi === 'betting' && turnSeatUi === mySeat;
   const acts = myTurn ? (g ? legalActions(g) : (oState?.turnActions || [])) : [];
+  const variantUi = g ? g.variant : (oState?.variant || 'seotda');
+
+  const tierOf = (h) => {
+    if (!h) return null;
+    if (h.gwang) return { title: '최강패', icon: '👑', cls: 't-s', advice: '올인 각!' };
+    if (h.ddang) return { title: '땡', icon: '🔥', cls: 't-s', advice: '공격 · 레이즈 추천' };
+    if (h.score >= 1650) return { title: '강패', icon: '🔥', cls: 't-a', advice: '공격 · 레이즈 추천' };
+    if (h.key === 'amhaeng') return { title: '역전패', icon: '✨', cls: 't-a', advice: '광땡 상대로 역전!' };
+    if (h.key === 'ddangjabi') return { title: '역전패', icon: '✨', cls: 't-a', advice: '땡 상대로 역전!' };
+    if (h.score >= 60) return { title: '중간패', icon: '⚡', cls: 't-b', advice: '적당히 콜' };
+    if (h.score > 0) return { title: '약패', icon: '⚠️', cls: 't-c', advice: '블러핑 아니면 조심' };
+    return { title: '망통', icon: '💀', cls: 't-d', advice: '과감히 다이 추천' };
+  };
+
+  const myHandInfo = (() => {
+    if (!myPlayer || variantUi === 'indian') return null;
+    const cs = myPlayer.cards || [];
+    if (cs.length === 2 && cs.every((c) => c && c.n != null)) {
+      const h = evaluate(cs);
+      return { hand: h, tier: tierOf(h) };
+    }
+    return null;
+  })();
+
+  useEffect(() => {
+    setMyRevealed(false);
+  }, [roundUi]);
   const ranks = applyRanks(profile);
   const rank = ranks.rank;
 
@@ -812,6 +846,14 @@ export default function App() {
           </div>
 
           <div className="mode-list">
+            <button className="mode-card indian" onClick={() => { audio.play('click'); startAIMatch('indian', 'alley'); }}>
+              <span className="mode-emoji">🃏</span>
+              <span className="mode-text">
+                <b>초간단 인디언 포커</b>
+                <i>추천 · 10초 컷 숫자 대결</i>
+              </span>
+              <span className="mode-arrow">›</span>
+            </button>
             <button className="mode-card ai" onClick={() => { audio.play('click'); setScreen('ai'); }}>
               <span className="mode-emoji">🤖</span>
               <span className="mode-text">
@@ -890,7 +932,7 @@ export default function App() {
               <i>보유 {fmt(profile.chips)}칩 · {profile.skins.table === 'green' ? '그린 펠트' : profile.skins.table === 'royal' ? '로열 레드' : '블랙 VIP'}</i>
             </div>
           </div>
-          <button className="primary big" onClick={startAIMatch}>테이블 입장 · {fmt(TABLES[tableId].buyIn)}칩</button>
+          <button className="primary big" onClick={() => startAIMatch('seotda')}>테이블 입장 · {fmt(TABLES[tableId].buyIn)}칩</button>
           <button className="plain" onClick={() => setScreen('shop')}>찬스권 사러 가기 →</button>
         </div>
       )}
@@ -1011,9 +1053,11 @@ export default function App() {
               <b>{TABLES[g?.tableId || 'alley'].name}</b>
               <span>
                 {roundUi}판 · 앤티 {fmt(anteUi)}
+                {variantUi === 'indian' ? ' · 인디언 포커' : ''}
                 {online ? ' · 친선전' : ''}
               </span>
             </div>
+            <button className="jokbo-btn" onClick={() => { audio.play('click'); setOverlay('jokbo'); }}>족보표</button>
             <div className="pot-badge">
               <span>판돈</span>
               <b>{fmt(potUi)}</b>
@@ -1032,7 +1076,8 @@ export default function App() {
                 <div className="opp-body">
                   <div className="opp-name">{p.name}</div>
                   <div className="opp-chips">● {fmt(p.chips)}</div>
-                  {p.bet > 0 && <div className="opp-bet">베팅 {fmt(p.bet)}</div>}
+                  {p.bet > 0 && !p.folded && <div className="opp-bet">베팅 {fmt(p.bet)}</div>}
+                {p.folded && <div className="opp-bet folded-text">다이</div>}
                 </div>
                 {turnSeatUi === p.seat && phaseUi === 'betting' && <span className="thinking">…</span>}
                 {p.folded && <span className="fold-tag">다이</span>}
@@ -1050,9 +1095,16 @@ export default function App() {
             </div>
           )}
 
+          {variantUi === 'indian' && (
+            <div className="indian-hint">
+              <b>🃏 인디언 포커</b>
+              <span>내 숫자는 안 보여요 · 상대 패를 보고 베팅!</span>
+            </div>
+          )}
+
           <div className="my-zone">
             <div className="chance-strip">
-              {Object.values(CHANCES).map((c) => {
+              {(variantUi === 'indian' ? [CHANCES.boost] : Object.values(CHANCES)).map((c) => {
                 const left = chanceLeft(c.key);
                 return (
                   <button
@@ -1080,6 +1132,20 @@ export default function App() {
                   {myPlayer && myPlayer.bet > 0 ? ` · 베팅 ${fmt(myPlayer.bet)}` : ''}
                 </div>
               </div>
+
+              {variantUi !== 'indian' && myHandInfo && (myRevealed || phaseUi === 'showdown') && (
+                <div className={`hand-read ${myHandInfo.tier.cls}`}>
+                  <span className="hr-tier">{myHandInfo.tier.icon} {myHandInfo.tier.title}</span>
+                  <span className="hr-name">{myHandInfo.hand.name}</span>
+                  <span className="hr-desc">{myHandInfo.hand.desc}</span>
+                  <span className="hr-adv">{myHandInfo.tier.advice}</span>
+                </div>
+              )}
+              {variantUi !== 'indian' && !myRevealed && phaseUi === 'betting' && (
+                <button className="peek-btn" onClick={() => { table3dRef.current?.revealMine(); setMyRevealed(true); }}>
+                  🃏 내 패 쪼아보기 <i>패 강도도 알려드려요</i>
+                </button>
+              )}
               <div className="action-grid">
                 {myTurn ? (
                   <>
@@ -1433,6 +1499,49 @@ export default function App() {
               <p>{RANKS.map((r) => `${r.name} ${fmt(r.min)}`).join(' → ')}</p>
             </div>
             <button className="primary big" onClick={() => setOverlay(null)}>닫기</button>
+          </div>
+        </div>
+      )}
+
+      {/* ============ 족보표 ============ */}
+      {overlay === 'jokbo' && (
+        <div className="sheet-overlay" onClick={() => setOverlay(null)}>
+          <div className="sheet tall" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <h3>한눈에 보는 족보</h3>
+            <div className="jokbo-hero">
+              <b>이것만 기억하세요</b>
+              <p>① 같은 숫자 두 장(땡)이 최강 → ② 1+2(알리) → ③ 나머지는 두 수의 합 끝자리(끗)</p>
+            </div>
+            <div className="jokbo-rank">
+              <div className="jk-row s">
+                <span className="jk-tier">👑 1위</span>
+                <div className="jk-body"><b>광땡</b><i>3·8 &gt; 1·8 &gt; 1·3 (광이 붙은 땡)</i></div>
+                <span className="jk-cards"><MiniCard n={3} small /><MiniCard n={8} small /></span>
+              </div>
+              <div className="jk-row s">
+                <span className="jk-tier">🔥 2위</span>
+                <div className="jk-body"><b>땡</b><i>10·10 &gt; 9·9 &gt; … &gt; 1·1 (같은 숫자)</i></div>
+                <span className="jk-cards"><MiniCard n={10} small /><MiniCard n={10} small /></span>
+              </div>
+              <div className="jk-row a">
+                <span className="jk-tier">⭐ 3위</span>
+                <div className="jk-body"><b>특수 족보</b><i>알리(1·2) &gt; 독사(1·4) &gt; 구삥(1·9) &gt; 장삥(1·10) &gt; 장사(4·10) &gt; 세륙(4·6)</i></div>
+                <span className="jk-cards"><MiniCard n={1} small /><MiniCard n={2} small /></span>
+              </div>
+              <div className="jk-row b">
+                <span className="jk-tier">🔢 4위</span>
+                <div className="jk-body"><b>끗</b><i>두 수를 더한 끝자리 — 갑오(9) &gt; 8끗 &gt; … &gt; 1끗 &gt; 망통(0)</i></div>
+                <span className="jk-cards"><MiniCard n={6} small /><MiniCard n={7} small /></span>
+              </div>
+              <div className="jk-row rev">
+                <span className="jk-tier">✨ 역전</span>
+                <div className="jk-body"><b>땡잡이 · 암행어사</b><i>땡잡이(3·7)는 땡을, 암행어사(4·7)는 광땡(삼팔 제외)과 땡잡이를 잡습니다</i></div>
+                <span className="jk-cards"><MiniCard n={3} small /><MiniCard n={7} small /></span>
+              </div>
+            </div>
+            <div className="jokbo-tip">💡 공개된 상대 패 1장으로 유추하세요. 예: 상대 공개패가 10이면 장삥·장사·10땡을 조심!</div>
+            <button className="primary big" onClick={() => setOverlay(null)}>이해했어요</button>
           </div>
         </div>
       )}

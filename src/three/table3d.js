@@ -513,12 +513,12 @@ export class Table3D {
     return layouts[Math.max(2, Math.min(6, count))] || layouts[4];
   }
 
-  cardTarget(layout, seatIndex, cardIndex, isMe) {
+  cardTarget(layout, seatIndex, cardIndex, isMe, count = 2) {
     const isOpen = cardIndex === 0;
     const spread = isMe ? 4.9 : 7.4 * layout.scale;
-    const x = layout.x + (cardIndex === 0 ? -spread / 2 : spread / 2);
+    const x = count === 1 ? layout.x : layout.x + (cardIndex === 0 ? -spread / 2 : spread / 2);
     const z = layout.z;
-    const scale = layout.scale * (isMe ? 1.0 : 1);
+    const scale = layout.scale * (isMe ? 1.0 : (count === 1 ? 1.15 : 1));
     return {
       x,
       y: isOpen ? 0.16 : 0.1,
@@ -561,8 +561,8 @@ export class Table3D {
         seen.add(card.id);
         const entry = this.ensureCard(card, s.seat, ci);
         if ((card.n ?? null) !== entry.faceN) this.refreshFace(entry, card);
-        const target = this.cardTarget(base, s.seat, ci, s.isMe);
-        const isHidden = ci === 1 && !card.known && !card.revealed;
+        const target = this.cardTarget(base, s.seat, ci, s.isMe, s.cards.length);
+        const isHidden = !card.known && !card.revealed;
         let rotX = target.tilt;
         if (isHidden) rotX = Math.PI - 0.05;
         if (s.folded) {
@@ -736,6 +736,21 @@ export class Table3D {
     return flat * (1 - 0.94 * this.pointer.peekTarget);
   }
 
+  revealMine() {
+    let hit = false;
+    this.cards.forEach((e) => {
+      if (e.isMe && e.hidden) {
+        e.peekLock = true;
+        hit = true;
+      }
+    });
+    if (hit) this.onPeek('peek');
+  }
+
+  setPeekEnabled(on) {
+    this.peekEnabled = on;
+  }
+
   attachPointer(mySeat) {
     const el = this.canvas;
     const ray = new THREE.Raycaster();
@@ -759,6 +774,7 @@ export class Table3D {
     };
 
     const down = (ev) => {
+      if (this.peekEnabled === false) return;
       const e = pick(ev.clientX, ev.clientY);
       if (!e || !e.hidden) return;
       this.pointer.active = true;

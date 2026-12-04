@@ -119,6 +119,43 @@ export function aiDecide(g) {
   return { type: 'call' };
 }
 
+/** 인디언 포커 — 자기 숫자를 모른 채, 상대 공개패만 보고 베팅한다. */
+export function aiDecideIndian(g) {
+  const p = current(g);
+  const persona = PERSONAS[p.persona] || PERSONAS.grasshopper;
+  const acts = legalActions(g);
+  if (!acts.length) return null;
+  const need = toCall(g, p);
+  const ante = g.ante;
+  const visible = g.players.filter((q) => q.seat !== p.seat && !q.folded && !q.out).map((q) => q.cards[0]?.n || 0);
+  const maxVisible = visible.length ? Math.max(...visible) : 0;
+  // 내 숫자가 상대 최고 숫자보다 클 확률 (동점 제외)
+  const winProb = Math.max(0.02, Math.min(0.95, (10 - maxVisible) / 10));
+  const r = Math.random();
+  const aggr = persona.aggr;
+  const bluff = persona.bluff;
+
+  if (winProb >= 0.7) {
+    if (chooseBy(acts, 'allin') && aggr > 0.6 && r < 0.4) return { type: 'allin', taunt: pick(persona.lines.allin) };
+    if (chooseBy(acts, 'double') && r < 0.6) return { type: 'double', taunt: pick(persona.lines.raise) };
+    if (chooseBy(acts, 'half') && r < 0.85) return { type: 'half', taunt: pick(persona.lines.raise) };
+    return { type: need > 0 ? 'call' : 'check' };
+  }
+  if (winProb >= 0.4) {
+    if (need === 0) {
+      if (r < 0.2 + aggr * 0.3 && chooseBy(acts, 'half')) return { type: 'half', taunt: pick(persona.lines.raise) };
+      return { type: 'check' };
+    }
+    if (need <= ante * 2) return { type: 'call' };
+    if (r < bluff * 0.6 && chooseBy(acts, 'half')) return { type: 'half', taunt: pick(persona.lines.raise) };
+    return r < 0.6 ? { type: 'die', taunt: pick(persona.lines.die) } : { type: 'call' };
+  }
+  if (need === 0 && r < bluff * 0.5 && chooseBy(acts, 'half')) return { type: 'half', taunt: pick(persona.lines.raise) };
+  if (need <= ante * 0.5) return { type: 'call' };
+  if (r < bluff * 0.35 && chooseBy(acts, 'half')) return { type: 'half', taunt: pick(persona.lines.raise) };
+  return { type: 'die', taunt: pick(persona.lines.die) };
+}
+
 /** AI가 찬스를 쓸지 결정 */
 export function aiChance(g) {
   const p = current(g);

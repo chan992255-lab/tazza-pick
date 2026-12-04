@@ -44,12 +44,13 @@ export function fmt(n) {
 
 let _mid = 0;
 
-export function newMatch({ mode = 'ai', tableId = 'alley', players }) {
+export function newMatch({ mode = 'ai', tableId = 'alley', players, variant = 'seotda' }) {
   _mid += 1;
   const t = TABLES[tableId] || TABLES.alley;
   const g = {
     id: `m${Date.now()}_${_mid}`,
     mode,
+    variant,
     tableId,
     table: t,
     ante: t.ante,
@@ -133,7 +134,8 @@ export function startRound(g) {
     p.revealed = false;
   });
   const live = activePlayers(g);
-  for (let k = 0; k < 2; k++) {
+  const draw = g.variant === 'indian' ? 1 : 2;
+  for (let k = 0; k < draw; k++) {
     for (const p of live) p.cards.push(g.deck.pop());
   }
   // 앤티
@@ -146,7 +148,7 @@ export function startRound(g) {
   }
   g.currentBet = Math.max(...live.map((p) => p.bet));
   live.forEach((p) => {
-    p.hand = evaluate(p.cards);
+    p.hand = g.variant === 'indian' ? { key: 'number', name: `${p.cards[0].n} 숫자`, score: p.cards[0].n, desc: '숫자가 높으면 승리' } : evaluate(p.cards);
   });
   g.turn = nextAlive(g, g.dealer);
   emit(g, { type: 'roundStart', round: g.round });
@@ -289,6 +291,9 @@ function findNext(g) {
 /** 쇼다운 결과 확정. result 를 g.result 에 넣고 칩을 분배한다. */
 export function showdown(g) {
   const live = g.players.filter((p) => !p.out && !p.folded);
+  if (g.variant === 'indian') {
+    return showdownIndian(g, live);
+  }
   live.forEach((p) => {
     p.hand = evaluate(p.cards);
     p.revealed = true;
@@ -342,6 +347,58 @@ export function showdown(g) {
     }
   });
 
+  const alive = g.players.filter((p) => !p.out);
+  if (alive.length <= 1) {
+    g.phase = 'matchover';
+    g.matchWinner = alive.length === 1 ? alive[0].seat : null;
+  }
+  return g.result;
+}
+
+/** 인디언 포커 — 숫자가 가장 높은 사람이 승리, 동점이면 판돈 분배 */
+function showdownIndian(g, live) {
+  live.forEach((p) => {
+    p.hand = { key: 'number', name: `${p.cards[0].n} 숫자`, score: p.cards[0].n, desc: '숫자가 높으면 승리' };
+    p.revealed = true;
+  });
+  let winners = [];
+  if (live.length === 1) winners = [live[0]];
+  else {
+    const best = Math.max(...live.map((p) => p.cards[0].n));
+    winners = live.filter((p) => p.cards[0].n === best);
+  }
+  const pot = g.pot;
+  const share = winners.length ? Math.floor(pot / winners.length) : 0;
+  const remainder = pot - share * winners.length;
+  winners.forEach((w, i) => {
+    w.chips += share + (i < remainder ? 1 : 0);
+  });
+  g.pot = 0;
+  g.phase = 'showdown';
+  g.result = {
+    pot,
+    winners: winners.map((w) => w.seat),
+    entries: live.map((p) => ({
+      seat: p.seat,
+      name: p.name,
+      cards: p.cards.map((c) => ({ n: c.n, s: c.s })),
+      hand: `${p.cards[0].n} 숫자`,
+      desc: '숫자 대결',
+      won: winners.includes(p) ? share : 0,
+    })),
+    folded: g.players.filter((p) => !p.out && p.folded).map((p) => p.seat),
+    indian: true,
+  };
+  const names = winners.map((w) => w.name).join(', ');
+  emit(g, { type: 'sfx', name: 'win' });
+  emit(g, { type: 'subtitle', text: winners.length > 1 ? '동점! 판돈을 나눠 갖는다' : `${names} 승리!` });
+  emit(g, { type: 'log', text: `판돈 ${fmt(pot)} → ${names}` });
+  g.players.forEach((p) => {
+    if (!p.out && p.chips <= 0) {
+      p.out = true;
+      emit(g, { type: 'subtitle', text: `${p.name} 파산!` });
+    }
+  });
   const alive = g.players.filter((p) => !p.out);
   if (alive.length <= 1) {
     g.phase = 'matchover';
