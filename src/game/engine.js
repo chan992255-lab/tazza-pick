@@ -53,6 +53,7 @@ export function newMatch({ mode = 'ai', tableId = 'alley', players }) {
     tableId,
     table: t,
     ante: t.ante,
+    baseAnte: t.ante,
     round: 0,
     dealer: players.length - 1,
     turn: 0,
@@ -113,6 +114,8 @@ function nextAlive(g, from) {
 export function startRound(g) {
   g.round += 1;
   if (g.round > 1) g.dealer = nextAlive(g, g.dealer);
+  // 5판마다 앤티가 2배로 오른다 (장기전 방지)
+  g.ante = Math.min((g.baseAnte || g.ante) * Math.pow(2, Math.floor((g.round - 1) / 5)), (g.baseAnte || g.ante) * 8);
   g.deck = makeDeck();
   g.pot = 0;
   g.currentBet = 0;
